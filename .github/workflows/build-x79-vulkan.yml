@@ -23,13 +23,31 @@ jobs:
 
           BASE=$(git merge-base HEAD FETCH_HEAD)
           echo "=== Common ancestor commit: $BASE ==="
-          git diff "$BASE"..FETCH_HEAD -- src/llama-moe-cache.h src/llama-moe-cache.cpp src/llama-graph.cpp > ../expert-cache.patch
+          git log --oneline "$BASE"..FETCH_HEAD
 
+          git diff --ignore-cr-at-eol "$BASE"..FETCH_HEAD -- src/llama-moe-cache.h src/llama-moe-cache.cpp src/llama-graph.cpp > ../expert-cache.patch
           echo "=== Patch size (bytes): $(wc -c < ../expert-cache.patch) ==="
+          git diff --stat --ignore-cr-at-eol "$BASE"..FETCH_HEAD -- src/llama-moe-cache.h src/llama-moe-cache.cpp src/llama-graph.cpp
           test -s ../expert-cache.patch
 
-          git apply --3way --ignore-whitespace ../expert-cache.patch
+          if ! git apply --3way --ignore-whitespace ../expert-cache.patch; then
+            echo "=== CONFLICT DETECTED IN src/llama-moe-cache.cpp ==="
+            mkdir -p ../conflict_debug
+            cp src/llama-moe-cache.cpp ../conflict_debug/llama-moe-cache.conflicted.cpp
+            cp ../expert-cache.patch ../conflict_debug/expert-cache.patch
+            grep -n -C 5 -E '^(<<<<<<<|=======|>>>>>>>)' src/llama-moe-cache.cpp || true
+            exit 1
+          fi
           git status --short
+
+      - name: Upload Conflict Files (Only if Step 1 Failed)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conflict-debug-files
+          path: conflict_debug
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: 2. Install LunarG Vulkan SDK
         shell: pwsh
