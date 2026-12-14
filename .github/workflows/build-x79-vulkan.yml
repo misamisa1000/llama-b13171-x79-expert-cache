@@ -1,0 +1,80 @@
+name: Build llama.cpp b13171 + expert-cache (Win x64 Vulkan / X79 AVX1)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-win-vulkan-x79:
+    runs-on: windows-latest
+    env:
+      VULKAN_VERSION: "1.4.321.1"
+
+    steps:
+      - name: 1. Checkout b13171 & Apply ya5h-P/expert-cache Patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/ggml-org/llama.cpp.git llama
+          cd llama
+          git checkout b13171
+
+          git remote add expert https://github.com/ya5h-P/expert-cache.git
+          git fetch --filter=blob:none expert HEAD
+
+          BASE=$(git merge-base HEAD FETCH_HEAD)
+          echo "=== Common ancestor commit: $BASE ==="
+          git diff "$BASE"..FETCH_HEAD -- src/llama-moe-cache.h src/llama-moe-cache.cpp src/llama-graph.cpp > ../expert-cache.patch
+
+          echo "=== Patch size (bytes): $(wc -c < ../expert-cache.patch) ==="
+          test -s ../expert-cache.patch
+
+          git apply --3way --ignore-whitespace ../expert-cache.patch
+          git status --short
+
+      - name: 2. Install LunarG Vulkan SDK
+        shell: pwsh
+        run: |
+          $url = "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          curl.exe -fL -o "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" $url
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\bin"
+
+      - name: 3. Configure CMake (Vulkan ON, X79 Sandy Bridge AVX1 Only)
+        shell: pwsh
+        run: |
+          cmake -S llama -B build -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DGGML_VULKAN=ON `
+            -DGGML_NATIVE=OFF `
+            -DGGML_SSE42=ON `
+            -DGGML_AVX=ON `
+            -DGGML_AVX2=OFF `
+            -DGGML_FMA=OFF `
+            -DGGML_F16C=OFF `
+            -DGGML_BMI2=OFF `
+            -DGGML_AVX512=OFF `
+            -DLLAMA_CURL=OFF `
+            -DLLAMA_BUILD_TESTS=OFF `
+            -DLLAMA_BUILD_EXAMPLES=OFF `
+            -DBUILD_SHARED_LIBS=ON
+
+      - name: 4. Build llama-server & llama-bench
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target llama-server llama-bench -j 4
+
+      - name: 5. Package & Upload Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "build\bin\Release\*.exe" dist\
+          Copy-Item "build\bin\Release\*.dll" dist\
+          Compress-Archive -Path dist\* -DestinationPath "llama-b13171-x79-vulkan-expert-cache.zip" -Force
+
+      - name: 6. Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-b13171-x79-vulkan-expert-cache
+          path: llama-b13171-x79-vulkan-expert-cache.zip
+          retention-days: 30
