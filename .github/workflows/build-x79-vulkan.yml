@@ -10,7 +10,7 @@ jobs:
       VULKAN_VERSION: "1.4.321.1"
 
     steps:
-      - name: 1. Checkout b13171 & Apply ya5h-P/expert-cache Patch
+      - name: 1a. Checkout b13171 & Apply ya5h-P/expert-cache Patch
         shell: bash
         run: |
           set -euo pipefail
@@ -23,31 +23,84 @@ jobs:
 
           BASE=$(git merge-base HEAD FETCH_HEAD)
           echo "=== Common ancestor commit: $BASE ==="
-          git log --oneline "$BASE"..FETCH_HEAD
-
           git diff --ignore-cr-at-eol "$BASE"..FETCH_HEAD -- src/llama-moe-cache.h src/llama-moe-cache.cpp src/llama-graph.cpp > ../expert-cache.patch
-          echo "=== Patch size (bytes): $(wc -c < ../expert-cache.patch) ==="
-          git diff --stat --ignore-cr-at-eol "$BASE"..FETCH_HEAD -- src/llama-moe-cache.h src/llama-moe-cache.cpp src/llama-graph.cpp
           test -s ../expert-cache.patch
 
-          if ! git apply --3way --ignore-whitespace ../expert-cache.patch; then
-            echo "=== CONFLICT DETECTED IN src/llama-moe-cache.cpp ==="
-            mkdir -p ../conflict_debug
-            cp src/llama-moe-cache.cpp ../conflict_debug/llama-moe-cache.conflicted.cpp
-            cp ../expert-cache.patch ../conflict_debug/expert-cache.patch
-            grep -n -C 5 -E '^(<<<<<<<|=======|>>>>>>>)' src/llama-moe-cache.cpp || true
-            exit 1
-          fi
-          git status --short
+          git apply --3way --ignore-whitespace ../expert-cache.patch || true
 
-      - name: Upload Conflict Files (Only if Step 1 Failed)
-        if: failure()
-        uses: actions/upload-artifact@v4
+      - name: 1b. Setup Python
+        uses: actions/setup-python@v5
         with:
-          name: conflict-debug-files
-          path: conflict_debug
-          if-no-files-found: ignore
-          retention-days: 7
+          python-version: "3.12"
+
+      - name: 1c. Auto-Resolve 6 Known Conflicts in llama-moe-cache.cpp
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - << 'EOF'
+          import re, pathlib
+
+          for clean_f in ["llama/src/llama-graph.cpp", "llama/src/llama-moe-cache.h"]:
+              t = pathlib.Path(clean_f).read_text(encoding="utf-8")
+              assert "<<<<<<<" not in t, f"Unexpected conflict in {clean_f}"
+
+          p = pathlib.Path("llama/src/llama-moe-cache.cpp")
+          text = p.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+          pattern = re.compile(r"<<<<<<< ours\n(.*?)\n=======\n(.*?)\n>>>>>>> theirs", re.S)
+          matches = list(pattern.finditer(text))
+          print(f"Found {len(matches)} conflict blocks in llama-moe-cache.cpp")
+          assert len(matches) == 6, f"Expected 6 conflict blocks, got {len(matches)}"
+
+          def resolve(m):
+              ours, theirs = m.group(1), m.group(2)
+              if "#include <fstream>" in ours and "#include <limits>" in theirs:
+                  lines = sorted(set(ours.splitlines() + theirs.splitlines()))
+                  return "\n".join(lines)
+              if "n_decay" in ours and "admit_ratio" in theirs:
+                  return (
+                      "    static constexpr int   n_class  = 14; // covers crf_half_life up to 4096 tokens\n"
+                      "    static constexpr float crf_half_life_default = 128.0f; // tokens (for static device_tables)\n"
+                      "    static constexpr int   n_decay  = 8192; // the decay of a CRF is 0 for the device from this many tokens on\n"
+                      "    float crf_half_life = crf_half_life_default; // tokens\n"
+                      "    float admit_ratio   = 1.0f;   // LLAMA_MOE_CACHE_ADMIT_RATIO: required ecrf/vcrf ratio to evict\n"
+                      "    bool  loop_weight   = false;  // LLAMA_MOE_CACHE_LOOP_WEIGHT: weight CRF by loop pass count\n"
+                      "    int32_t cpu_min_miss = 0;     // LLAMA_MOE_CACHE_CPU_MIN_MISS: min misses per layer to execute on CPU"
+                  )
+              if "static float decay" in ours and "decayed_crf" in theirs:
+                  return (
+                      "    // the decay of a CRF after d tokens (for static device_tables)\n"
+                      "    static float decay(int64_t d) {\n"
+                      "        return std::exp2(-d/crf_half_life_default);\n"
+                      "    }\n\n"
+                      + theirs
+                  )
+              if "LLAMA_MOE_CACHE_DIRECT_IO" in ours and "cpu_min_miss" in theirs:
+                  return theirs + "\n            }\n        }\n" + ours
+              if "reader->upload" in ours and "n_ids <=" in theirs:
+                  return (
+                      "        if (!uploads.empty()) {\n"
+                      "            reader->upload(backend, uploads);\n"
+                      "            uploads.clear();\n"
+                      "        }\n\n"
+                      "        stats & st = n_ids <= (size_t) 8*n_expert_used ? stats_small : stats_large;"
+                  )
+              if "direct I/O:" in ours and "stats_cpu_splits_total" in theirs:
+                  return ours + "\n        }\n" + theirs
+              raise RuntimeError("Unrecognized conflict block:\n" + m.group(0)[:200])
+
+          resolved = pattern.sub(resolve, text)
+          assert "<<<<<<<" not in resolved and ">>>>>>>" not in resolved, "Unresolved markers remain!"
+
+          resolved = resolved.replace(
+              "n_zero == 0 && trace == nullptr",
+              "n_zero == 0 && route_bias == 0.0f && trace == nullptr",
+              1,
+          )
+
+          p.write_text(resolved, encoding="utf-8", newline="\n")
+          print("=== All 6 conflicts resolved cleanly! ===")
+          EOF
 
       - name: 2. Install LunarG Vulkan SDK
         shell: pwsh
