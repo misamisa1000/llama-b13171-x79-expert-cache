@@ -1,4 +1,4 @@
-name: Build llama.cpp b13171 + expert-cache (Win x64 ClangCL / Sandy Bridge-E)
+name: Build llama.cpp b13171 + expert-cache (Win x64 ClangCL / Sandy Bridge-E ThinLTO)
 
 on:
   workflow_dispatch:
@@ -171,13 +171,13 @@ jobs:
           Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
           Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\bin"
 
-      - name: 3. Configure CMake (ClangCL + Sandy Bridge-E AVX1 + Vulkan ON)
+      - name: 3. Configure CMake (ClangCL + Sandy Bridge-E AVX1 + ThinLTO + Vulkan ON)
         shell: pwsh
         run: |
           cmake -S llama -B build -A x64 -T ClangCL `
             -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_C_FLAGS_RELEASE="/MD /O2 /Ob2 /DNDEBUG /clang:-O3 /clang:-march=sandybridge /clang:-mtune=sandybridge" `
-            -DCMAKE_CXX_FLAGS_RELEASE="/MD /O2 /Ob2 /DNDEBUG /clang:-O3 /clang:-march=sandybridge /clang:-mtune=sandybridge" `
+            -DCMAKE_C_FLAGS_RELEASE="/MD /O2 /Ob2 /DNDEBUG /clang:-O3 /clang:-march=sandybridge /clang:-mtune=sandybridge /clang:-flto=thin" `
+            -DCMAKE_CXX_FLAGS_RELEASE="/MD /O2 /Ob2 /DNDEBUG /clang:-O3 /clang:-march=sandybridge /clang:-mtune=sandybridge /clang:-flto=thin" `
             -DGGML_VULKAN=ON `
             -DGGML_NATIVE=OFF `
             -DGGML_CPU_ALL_VARIANTS=OFF `
@@ -195,10 +195,10 @@ jobs:
             -DLLAMA_BUILD_EXAMPLES=OFF `
             -DBUILD_SHARED_LIBS=ON
 
-      - name: 4. Build llama-server & llama-bench
+      - name: 4. Build llama-server & llama-bench (ThinLTO + LLD)
         shell: pwsh
         run: |
-          cmake --build build --config Release --target llama-server llama-bench -j 4
+          cmake --build build --config Release --target llama-server llama-bench -j 4 -- /p:UseLldLink=true /p:UseLlvmLib=true
 
       - name: 5. Package & Upload Zip
         shell: pwsh
@@ -206,11 +206,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "build\bin\Release\*.exe" dist\
           Copy-Item "build\bin\Release\*.dll" dist\
-          Compress-Archive -Path dist\* -DestinationPath "llama-b13171-x79-sandybridge-clang-vulkan-expert-cache.zip" -Force
+          Compress-Archive -Path dist\* -DestinationPath "llama-b13171-x79-sandybridge-clang-thinlto-vulkan-expert-cache.zip" -Force
 
       - name: 6. Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: llama-b13171-x79-sandybridge-clang-vulkan-expert-cache
-          path: llama-b13171-x79-sandybridge-clang-vulkan-expert-cache.zip
+          name: llama-b13171-x79-sandybridge-clang-thinlto-vulkan-expert-cache
+          path: llama-b13171-x79-sandybridge-clang-thinlto-vulkan-expert-cache.zip
           retention-days: 30
