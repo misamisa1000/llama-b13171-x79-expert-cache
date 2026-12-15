@@ -1,10 +1,10 @@
-name: Build llama.cpp b13171 + expert-cache (Win x64 Vulkan / X79 AVX1)
+name: Build llama.cpp b13171 + expert-cache (Win x64 ClangCL / Sandy Bridge-E)
 
 on:
   workflow_dispatch:
 
 jobs:
-  build-win-vulkan-x79:
+  build-win-vulkan-x79-sbe:
     runs-on: windows-latest
     env:
       VULKAN_VERSION: "1.4.321.1"
@@ -111,13 +111,18 @@ jobs:
           Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
           Add-Content $env:GITHUB_PATH "C:\VulkanSDK\$env:VULKAN_VERSION\bin"
 
-      - name: 3. Configure CMake (Vulkan ON, X79 Sandy Bridge AVX1 Only)
+      - name: 3. Configure CMake (ClangCL + Sandy Bridge-E AVX1 + Vulkan ON)
         shell: pwsh
         run: |
-          cmake -S llama -B build -A x64 `
+          cmake -S llama -B build -A x64 -T ClangCL `
             -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_FLAGS_RELEASE="/MD /O2 /Ob2 /DNDEBUG /clang:-O3 /clang:-march=sandybridge /clang:-mtune=sandybridge" `
+            -DCMAKE_CXX_FLAGS_RELEASE="/MD /O2 /Ob2 /DNDEBUG /clang:-O3 /clang:-march=sandybridge /clang:-mtune=sandybridge" `
             -DGGML_VULKAN=ON `
             -DGGML_NATIVE=OFF `
+            -DGGML_CPU_ALL_VARIANTS=OFF `
+            -DGGML_BACKEND_DL=OFF `
+            -DGGML_OPENMP=OFF `
             -DGGML_SSE42=ON `
             -DGGML_AVX=ON `
             -DGGML_AVX2=OFF `
@@ -141,11 +146,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "build\bin\Release\*.exe" dist\
           Copy-Item "build\bin\Release\*.dll" dist\
-          Compress-Archive -Path dist\* -DestinationPath "llama-b13171-x79-vulkan-expert-cache.zip" -Force
+          Compress-Archive -Path dist\* -DestinationPath "llama-b13171-x79-sandybridge-clang-vulkan-expert-cache.zip" -Force
 
       - name: 6. Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: llama-b13171-x79-vulkan-expert-cache
-          path: llama-b13171-x79-vulkan-expert-cache.zip
+          name: llama-b13171-x79-sandybridge-clang-vulkan-expert-cache
+          path: llama-b13171-x79-sandybridge-clang-vulkan-expert-cache.zip
           retention-days: 30
