@@ -10,7 +10,7 @@ jobs:
       VULKAN_VERSION: "1.4.321.1"
 
     steps:
-      - name: 1a. Checkout b13171 & Apply ya5h-P/expert-cache Patch
+      - name: 1a. Checkout b13171 & Fetch ya5h-P/expert-cache History
         shell: bash
         run: |
           set -euo pipefail
@@ -21,36 +21,27 @@ jobs:
           git remote add expert https://github.com/ya5h-P/expert-cache.git
           git fetch --filter=blob:none expert HEAD
 
-          BASE=$(git merge-base HEAD FETCH_HEAD)
-          echo "=== Common ancestor commit: $BASE ==="
-          git diff --ignore-cr-at-eol "$BASE"..FETCH_HEAD -- src/llama-moe-cache.h src/llama-moe-cache.cpp src/llama-graph.cpp > ../expert-cache.patch
-          test -s ../expert-cache.patch
-
-          git apply --3way --ignore-whitespace ../expert-cache.patch || true
-
       - name: 1b. Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: 1c. Auto-Resolve 6 Known Conflicts in llama-moe-cache.cpp
+      - name: 1c. Auto-Select Compatible expert-cache Commit & Resolve Conflicts
         shell: bash
         run: |
           set -euo pipefail
           python - << 'EOF'
-          import re, pathlib
+          import re, pathlib, subprocess, sys
 
-          for clean_f in ["llama/src/llama-graph.cpp", "llama/src/llama-moe-cache.h"]:
-              t = pathlib.Path(clean_f).read_text(encoding="utf-8")
-              assert "<<<<<<<" not in t, f"Unexpected conflict in {clean_f}"
+          repo = pathlib.Path("llama")
+          patch_file = pathlib.Path("expert-cache.patch")
 
-          p = pathlib.Path("llama/src/llama-moe-cache.cpp")
-          text = p.read_text(encoding="utf-8").replace("\r\n", "\n")
+          commits = subprocess.run(
+              ["git", "rev-list", "--first-parent", "--max-count=40", "FETCH_HEAD"],
+              cwd=repo, text=True, capture_output=True, check=True
+          ).stdout.splitlines()
 
           pattern = re.compile(r"<<<<<<< ours\n(.*?)\n=======\n(.*?)\n>>>>>>> theirs", re.S)
-          matches = list(pattern.finditer(text))
-          print(f"Found {len(matches)} conflict blocks in llama-moe-cache.cpp")
-          assert len(matches) == 6, f"Expected 6 conflict blocks, got {len(matches)}"
 
           def resolve(m):
               ours, theirs = m.group(1), m.group(2)
@@ -89,17 +80,86 @@ jobs:
                   return ours + "\n        }\n" + theirs
               raise RuntimeError("Unrecognized conflict block:\n" + m.group(0)[:200])
 
-          resolved = pattern.sub(resolve, text)
-          assert "<<<<<<<" not in resolved and ">>>>>>>" not in resolved, "Unresolved markers remain!"
+          first_diag = None
+          selected = None
 
-          resolved = resolved.replace(
-              "n_zero == 0 && trace == nullptr",
-              "n_zero == 0 && route_bias == 0.0f && trace == nullptr",
-              1,
-          )
+          for idx, sha in enumerate(commits):
+              subprocess.run(
+                  ["git", "reset", "--hard", "HEAD"],
+                  cwd=repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+              )
+              base = subprocess.run(
+                  ["git", "merge-base", "HEAD", sha],
+                  cwd=repo, text=True, capture_output=True, check=True
+              ).stdout.strip()
 
-          p.write_text(resolved, encoding="utf-8", newline="\n")
-          print("=== All 6 conflicts resolved cleanly! ===")
+              patch_bytes = subprocess.run(
+                  ["git", "diff", "--ignore-cr-at-eol", f"{base}..{sha}", "--",
+                   "src/llama-moe-cache.h", "src/llama-moe-cache.cpp", "src/llama-graph.cpp"],
+                  cwd=repo, capture_output=True, check=True
+              ).stdout
+
+              if not patch_bytes or b"route_bias" not in patch_bytes:
+                  continue
+
+              patch_file.write_bytes(patch_bytes)
+              subprocess.run(
+                  ["git", "apply", "--3way", "--ignore-whitespace", "../expert-cache.patch"],
+                  cwd=repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+              )
+
+              bad_clean = []
+              for clean_f in ["src/llama-graph.cpp", "src/llama-moe-cache.h"]:
+                  t = (repo / clean_f).read_text(encoding="utf-8", errors="replace")
+                  if "<<<<<<<" in t:
+                      bad_clean.append((clean_f, t))
+
+              if bad_clean:
+                  if first_diag is None:
+                      fname, content = bad_clean[0]
+                      snippets = [m.group(0)[:600] for m in re.finditer(r"<<<<<<<.*?>>>>>>>[^\n]*", content, re.S)]
+                      first_diag = (sha, fname, snippets)
+                  print(f"[Skip #{idx}] {sha[:10]}: conflict in {[x[0] for x in bad_clean]}")
+                  continue
+
+              p = repo / "src/llama-moe-cache.cpp"
+              text = p.read_text(encoding="utf-8").replace("\r\n", "\n")
+              matches = list(pattern.finditer(text))
+              try:
+                  resolved = pattern.sub(resolve, text)
+              except RuntimeError as e:
+                  print(f"[Skip #{idx}] {sha[:10]}: {e}")
+                  continue
+
+              if "<<<<<<<" in resolved or ">>>>>>>" in resolved:
+                  print(f"[Skip #{idx}] {sha[:10]}: unresolved markers remain")
+                  continue
+
+              if "route_bias == 0.0f" not in resolved:
+                  resolved = resolved.replace(
+                      "n_zero == 0 && trace == nullptr",
+                      "n_zero == 0 && route_bias == 0.0f && trace == nullptr",
+                      1,
+                  )
+
+              p.write_text(resolved, encoding="utf-8", newline="\n")
+              info = subprocess.run(
+                  ["git", "show", "-s", "--format=%H (%ci) %s", sha],
+                  cwd=repo, text=True, capture_output=True, check=True
+              ).stdout.strip()
+              print(f"=== SUCCESS! Locked onto compatible expert-cache commit: {info} ===")
+              print(f"=== Resolved {len(matches)} conflict blocks in llama-moe-cache.cpp ===")
+              selected = sha
+              break
+
+          if not selected:
+              print("ERROR: No compatible commit found in the last 40 commits of ya5h-P/expert-cache.")
+              if first_diag:
+                  sha, fname, snippets = first_diag
+                  print(f"--- Latest HEAD ({sha[:10]}) conflict in {fname} ---")
+                  for i, s in enumerate(snippets, 1):
+                      print(f"[Block {i}]\n{s}\n")
+              sys.exit(1)
           EOF
 
       - name: 2. Install LunarG Vulkan SDK
