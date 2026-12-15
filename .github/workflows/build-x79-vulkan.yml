@@ -193,7 +193,7 @@ jobs:
             -DLLAMA_CURL=OFF `
             -DLLAMA_BUILD_TESTS=OFF `
             -DLLAMA_BUILD_EXAMPLES=OFF `
-            -DBUILD_SHARED_LIBS=ON
+            -DBUILD_SHARED_LIBS=OFF
 
       - name: 4. Build llama-server & llama-bench (ThinLTO + LLD)
         shell: pwsh
@@ -205,12 +205,12 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "build\bin\Release\*.exe" dist\
-          Copy-Item "build\bin\Release\*.dll" dist\
-          Compress-Archive -Path dist\* -DestinationPath "llama-b13171-x79-sandybridge-clang-thinlto-vulkan-expert-cache.zip" -Force
+          if (Test-Path "build\bin\Release\*.dll") { Copy-Item "build\bin\Release\*.dll" dist\ }
+          Compress-Archive -Path dist\* -DestinationPath "llama-b13171-x79-sbe-static-thinlto.zip" -Force
 
       - name: 6. Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: llama-b13171-x79-sandybridge-clang-thinlto-vulkan-expert-cache
-          path: llama-b13171-x79-sandybridge-clang-thinlto-vulkan-expert-cache.zip
+          name: llama-b13171-x79-sbe-static-thinlto
+          path: llama-b13171-x79-sbe-static-thinlto.zip
           retention-days: 30
